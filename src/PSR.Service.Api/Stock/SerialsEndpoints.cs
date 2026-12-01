@@ -110,7 +110,12 @@ public static class SerialsEndpoints
     /// technicians moves both sides.
     ///
     /// Handing a unit over is still better done as an issue - that is what produces a challan and an
-    /// acknowledgement. This is the correction for when it was not.</summary>
+    /// acknowledgement. This is the correction for when it was not.
+    ///
+    /// A unit ON ITS WAY to a technician is refused outright, before every other rule
+    /// (<see cref="SerialService.PendingIssueAckQuery"/>). Its acknowledgement is still to come and
+    /// only goes through while the unit is ISSUED to them, so any edit here strands that issue in
+    /// their pending list. Once they have answered for the unit, this route is open again.</summary>
     private static async Task<Results<Ok<ComponentSerialDto>, NotFound, BadRequest<string>>> ChangeStatusAsync(
         long id, [FromBody] ChangeSerialStatusRequest req, ClaimsPrincipal user, AppDbContext db,
         SerialService serial, StockLedgerService ledger, IAuditService audit, HttpContext http,
@@ -126,6 +131,8 @@ public static class SerialsEndpoints
             .Select(c => new { c.Status, c.PartId, c.SerialNumber, c.TechnicianId })
             .FirstOrDefaultAsync(ct);
         if (before is null) return TypedResults.NotFound();
+        if (await SerialService.PendingIssueAckQuery(db, id).FirstOrDefaultAsync(ct) is { } pending)
+            return TypedResults.BadRequest(SerialService.PendingAckBlocked(before.SerialNumber, pending));
         if (SerialService.ManualChangeBlocked(newStatus, req.TechnicianId, before.SerialNumber) is { } blocked)
             return TypedResults.BadRequest(blocked);
         if (SerialService.NoOpChangeBlocked(before.Status, newStatus, before.TechnicianId,

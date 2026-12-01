@@ -155,6 +155,53 @@ public class SerialService(AppDbContext db)
             : null;
     }
 
+    /// <summary>The issue a unit is still travelling on - dispatched to a technician and not yet
+    /// acknowledged - or no rows when it is on no open issue.
+    ///
+    /// A manual change must not touch such a unit, and this is what says so. The acknowledgement
+    /// (<see cref="AckIssueSerialAsync"/>) only goes through while the unit is still ISSUED to that
+    /// technician, so a desk edit in between leaves an issue that sits in the technician's pending
+    /// list for ever and refuses every attempt to acknowledge it. That is exactly what happened to
+    /// REQ01098: unit 120092514052 was issued to AKHIL and corrected to RETURNED_TO_SC ten hours
+    /// later, and his acknowledgement a week after that came back 400. Nothing on either screen
+    /// said why.
+    ///
+    /// "Open" is read off the link row and the issue together, not off the unit's status: a unit
+    /// already dragged off ISSUED is still stranded on its issue, and a status test would wave the
+    /// next edit through on precisely the units that need the refusal most.
+    ///
+    /// Returned as a query rather than run here so a test can compile it to SQL with no database,
+    /// as the available-serials query is pinned.</summary>
+    internal static IQueryable<PendingIssueAck> PendingIssueAckQuery(AppDbContext db, long serialId) =>
+        from s in db.StockIssueSerials.AsNoTracking()
+        where s.ComponentSerialId == serialId && s.AckStatus == null
+        join m in db.StockMovements on s.StockMovementId equals m.Id
+        where m.MovementType == MovementType.Issue
+              && !db.StockIssueAcks.Any(a => a.StockMovementId == m.Id)
+        join u in db.Users on m.TechnicianId equals (long?)u.Id into ug
+        from u in ug.DefaultIfEmpty()
+        join r in db.StockRequests on m.ReferenceId equals (long?)r.Id into rg
+        from r in rg.DefaultIfEmpty()
+        orderby m.Id descending
+        select new PendingIssueAck(
+            m.Id,
+            u != null ? (u.FullName ?? u.Username) : null,
+            m.ReferenceType == "STOCK_REQUEST" && r != null ? r.RequestNo : null);
+
+    /// <summary>The refusal for a manual change on a unit that is still waiting to be acknowledged.
+    /// It names the way out rather than only the rule: the technician answers for the unit from the
+    /// phone - MISSING if it never reached them - and after that the desk can correct it here
+    /// freely.</summary>
+    internal static string PendingAckBlocked(string serialNumber, PendingIssueAck pending)
+    {
+        var who = pending.TechnicianName ?? "the technician";
+        var on = pending.RequestNo is { } no ? $" on {no}" : "";
+        return $"{serialNumber} has been issued to {who}{on} and is still waiting for {who} to "
+             + "acknowledge it. Changing it here would leave that acknowledgement unable to go through. "
+             + $"Ask {who} to acknowledge it from the phone first (Missing if it never arrived), then "
+             + "correct it here.";
+    }
+
     /// <summary>Why the unit a job was booked for cannot be re-identified, or null when it may be.
     ///
     /// Correcting a mis-typed serial or PS code on a job has to move the ledger row with it, or the
@@ -1201,3 +1248,8 @@ WHERE `part_id` = {partId} AND `serial_number` = {serialNo}
             ChangedByUserId = byUser, Remarks = remarks, ChangedAt = at,
         });
 }
+
+/// <summary>An issue a unit is travelling on that its technician has not acknowledged yet - see
+/// <see cref="SerialService.PendingIssueAckQuery"/>. The request number is null for an issue that
+/// was not raised against a stock request.</summary>
+internal sealed record PendingIssueAck(long MovementId, string? TechnicianName, string? RequestNo);
