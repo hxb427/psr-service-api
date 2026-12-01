@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using PSR.Service.Api.Data;
 using PSR.Service.Api.Data.Entities;
+using PSR.Service.Api.Reference;
 using PSR.Service.Api.Services;
 using PSR.Service.Api.Settings;
 using PSR.Service.Api.Stock;
@@ -276,6 +277,8 @@ public class BillingService(AppDbContext db, NumberSequenceService seq, AppSetti
                          ?? throw new BillingException("That service charge was not found.");
                 if (!sc.IsActive)
                     throw new BillingException($"'{sc.Name}' is no longer offered — pick a current service charge.");
+                if (ServiceChargeKinds.RefuseOnBenchJob(sc) is { } cardErr)
+                    throw new BillingException($"{job.ServiceNo}: {cardErr}");
                 line.ServiceChargeId = sc.Id;
                 line.UnitPrice = sc.Charge;
                 line.Description = sc.Name;

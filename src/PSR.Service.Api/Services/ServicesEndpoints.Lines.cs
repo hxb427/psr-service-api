@@ -6,6 +6,7 @@ using PSR.Service.Api.Audit;
 using PSR.Service.Api.Auth;
 using PSR.Service.Api.Data;
 using PSR.Service.Api.Data.Entities;
+using PSR.Service.Api.Reference;
 
 namespace PSR.Service.Api.Services;
 
@@ -181,6 +182,7 @@ public static partial class ServicesEndpoints
             // Jobs that already carry it are unaffected: a line stores its own amount.
             if (!sc.IsActive)
                 return (null, $"'{sc.Name}' is no longer offered — pick a current service charge.");
+            if (ServiceChargeKinds.RefuseOnBenchJob(sc) is { } cardErr) return (null, cardErr);
             line.ServiceChargeId = sc.Id;
             line.UnitPrice = sc.Charge;
             line.Description ??= sc.Name;

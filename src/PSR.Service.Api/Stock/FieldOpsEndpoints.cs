@@ -513,6 +513,10 @@ public static class FieldOpsEndpoints
         // An inactive charge is still honoured if somehow asked for: it was on the list when the
         // technician opened the form, and refusing the save over a catalogue change made between the
         // quote and the drive home would be a strange way to find out.
+        //
+        // An in-house charge is honoured for the same reason. The phone is offered the field card
+        // (see ServiceChargeKinds.DefaultFor), but a draft saved before the field card existed holds
+        // in-house ids, and the customer was quoted those prices.
         return (wanted.Select(id => found.First(c => c.Id == id)).ToList(), null);
     }
 

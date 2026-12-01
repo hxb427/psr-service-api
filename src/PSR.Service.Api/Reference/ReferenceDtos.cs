@@ -48,14 +48,23 @@ public record SetSerialTrackingRequest(bool Enabled);
 
 /// <summary>Charge and TaxPercent are null for non-pricing roles, the same way PartDto strips a part's
 /// rates. A technician picks which charges a job carries; what the customer is billed for them is not
-/// theirs to see, and the server prices the line from its own copy either way.</summary>
-public record ServiceChargeDto(long Id, string Name, decimal? Charge, decimal? TaxPercent, string? Remarks, bool IsActive);
+/// theirs to see, and the server prices the line from its own copy either way.
+///
+/// <paramref name="Kind"/> is the rate card the charge is on, "InHouse" or "Field". It is the last
+/// field so clients built before the field card existed still read the rest of the record.</summary>
+public record ServiceChargeDto(long Id, string Name, decimal? Charge, decimal? TaxPercent, string? Remarks, bool IsActive,
+    string Kind = "InHouse");
 
+/// <param name="Kind">The card the new charge goes on: "InHouse" or "Field". Absent means
+/// in-house, so a client from before the field card keeps adding to the card it always added to.
+/// It cannot be changed after creation, so <see cref="UpdateServiceChargeRequest"/> does not
+/// carry it.</param>
 public record CreateServiceChargeRequest(
     [Required, StringLength(200, MinimumLength = 1)] string Name,
     [Range(0, 99999999)] decimal Charge,
     [Range(0, 100)] decimal TaxPercent,
-    [StringLength(500)] string? Remarks);
+    [StringLength(500)] string? Remarks,
+    [StringLength(16)] string? Kind = null);
 
 public record UpdateServiceChargeRequest(
     [Required, StringLength(200, MinimumLength = 1)] string Name,

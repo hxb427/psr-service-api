@@ -38,10 +38,29 @@ public static class ServiceChargesEndpoints
     /// so "Sensor Board Replacement" ranks with "sensorboard".</summary>
     internal static readonly string[] LeadingCharges = { "mainboard", "sensorboard", "calibration" };
 
-    private static async Task<Ok<List<ServiceChargeDto>>> ListAsync(
-        AppDbContext db, ClaimsPrincipal user, bool? activeOnly, CancellationToken ct)
+    /// <param name="kind">Which rate card: "InHouse" or "Field". Absent gives the card that matches
+    /// the caller's login (see <see cref="ServiceChargeKinds.DefaultFor"/>). Only one card is ever
+    /// listed at a time, so a screen can never mix the two price lists.</param>
+    private static async Task<Results<Ok<List<ServiceChargeDto>>, BadRequest<string>>> ListAsync(
+        AppDbContext db, ClaimsPrincipal user, bool? activeOnly, string? kind, CancellationToken ct)
     {
-        var q = db.ServiceCharges.AsNoTracking().AsQueryable();
+        ServiceChargeKind card;
+        if (kind is not null)
+        {
+            if (!ServiceChargeKinds.TryParse(kind, out card))
+                return TypedResults.BadRequest($"Unknown service charge list '{kind}'. Use InHouse or Field.");
+        }
+        else
+        {
+            // Read from the account, not the token. The token carries roles only, and the flag is
+            // changed from the Users page without logging anyone out.
+            user.TryGetUserId(out var uid);
+            var isField = await db.Users.AsNoTracking()
+                .Where(u => u.Id == uid).Select(u => u.IsFieldTechnician).FirstOrDefaultAsync(ct);
+            card = ServiceChargeKinds.DefaultFor(isField);
+        }
+
+        var q = db.ServiceCharges.AsNoTracking().Where(x => x.Kind == card);
         if (activeOnly == true) q = q.Where(x => x.IsActive);
         // Ordered by name in SQL, then re-ranked here: the CASE that would express the priority does not
         // survive translation, and the catalogue is a few dozen rows.
@@ -74,19 +93,28 @@ public static class ServiceChargesEndpoints
         [FromBody] CreateServiceChargeRequest req, ClaimsPrincipal user, AppDbContext db,
         IAuditService audit, HttpContext http, CancellationToken ct)
     {
+        var kind = ServiceChargeKind.InHouse;
+        if (req.Kind is not null && !ServiceChargeKinds.TryParse(req.Kind, out kind))
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["kind"] = [$"Unknown service charge list '{req.Kind}'. Use InHouse or Field."],
+            });
+
         var sc = new ServiceCharge
         {
             Name = req.Name.Trim(),
             Charge = req.Charge,
             TaxPercent = req.TaxPercent,
             Remarks = req.Remarks?.Trim(),
+            Kind = kind,
         };
         db.ServiceCharges.Add(sc);
         // Saved first so the audit row can carry the id of the charge it created.
         await db.SaveChangesAsync(ct);
         user.TryGetUserId(out var actor);
         audit.Log(actor, "service-charge.create", "service_charge", sc.Id,
-            details: $"'{sc.Name}' {sc.Charge:0.##} + {sc.TaxPercent:0.##}% tax", ip: http.GetIp());
+            details: $"'{sc.Name}' {sc.Charge:0.##} + {sc.TaxPercent:0.##}% tax, {ServiceChargeKinds.Label(sc.Kind)} list",
+            ip: http.GetIp());
         await db.SaveChangesAsync(ct);
         return TypedResults.Created($"/service-charges/{sc.Id}", ToDto(sc, CanSeePricing(user)));
     }
@@ -126,5 +154,5 @@ public static class ServiceChargesEndpoints
         x.Id, x.Name,
         pricing ? x.Charge : null,
         pricing ? x.TaxPercent : null,
-        x.Remarks, x.IsActive);
+        x.Remarks, x.IsActive, x.Kind.ToString());
 }
