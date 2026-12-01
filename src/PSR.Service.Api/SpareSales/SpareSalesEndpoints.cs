@@ -766,7 +766,8 @@ public static class SpareSalesEndpoints
     private static async Task<Results<Ok<SpareSaleDetailDto>, NotFound, BadRequest<string>>> ClearPiAsync(
         long id, ClaimsPrincipal user, AppDbContext db, IAuditService audit, HttpContext http, CancellationToken ct)
     {
-        var sale = await db.SpareSales.FirstOrDefaultAsync(s => s.Id == id && !s.IsDeleted, ct);
+        var sale = await db.SpareSales.Include(s => s.Lines).Include(s => s.Charges)
+            .FirstOrDefaultAsync(s => s.Id == id && !s.IsDeleted, ct);
         if (sale is null) return TypedResults.NotFound();
         if (string.IsNullOrWhiteSpace(sale.PiNo)) return TypedResults.BadRequest("This sale has no PI to clear.");
         if (sale.Status == SpareSaleStatus.Cancelled) return TypedResults.BadRequest("This sale is cancelled.");
@@ -777,9 +778,17 @@ public static class SpareSalesEndpoints
         sale.PiNo = null;
         sale.PiDate = null;
 
+        // The service charges that PI added go with it: the sale is back to what was entered, and the next
+        // PI adds whatever charges it needs. The issued PI document keeps them, as it keeps everything.
+        var dropped = sale.Charges.Where(c => c.AddedOnDocNo == cleared).ToList();
+        foreach (var c in dropped) sale.Charges.Remove(c);
+        if (dropped.Count > 0) BillingService.ApplySaleTotals(sale);
+
         user.TryGetUserId(out var uid);
         audit.Log(uid, "spare-sale.clear-pi", "spare_sale", sale.Id,
-            details: $"{sale.SaleNo} — cleared PI {cleared}; the document itself is kept", ip: http.GetIp());
+            details: $"{sale.SaleNo} — cleared PI {cleared}; the document itself is kept"
+                + (dropped.Count > 0 ? $"; removed {dropped.Count} service charge(s) it added" : ""),
+            ip: http.GetIp());
         await db.SaveChangesAsync(ct);
 
         return TypedResults.Ok((await BuildDetailAsync(db, sale.Id, SaleRoles.CanSeePricing(user), ct))!);
@@ -996,6 +1005,12 @@ public static class SpareSalesEndpoints
             sale.PiNo, sale.PiDate, sale.InvNo, sale.InvDate,
             pricing ? sale.TaxableAmount : null, pricing ? sale.TaxAmount : null, pricing ? sale.TotalAmount : null,
             sale.Remarks, createdBy, sale.CreatedAt, lines, returnDtos, sale.SoldAt, soldBy,
-            sale.CourierMode, pricing ? sale.CourierCharges : null);
+            sale.CourierMode, pricing ? sale.CourierCharges : null,
+            await db.SpareSaleCharges.AsNoTracking().Where(c => c.SpareSaleId == sale.Id).OrderBy(c => c.Id)
+                .Select(c => new SpareSaleChargeDto(c.Id, c.ServiceChargeId, c.Name, c.Qty,
+                    pricing ? c.UnitRate : null, c.GstPercent,
+                    pricing ? c.TaxableAmount : null, pricing ? c.TaxAmount : null, pricing ? c.LineTotal : null,
+                    c.AddedOnDocNo))
+                .ToListAsync(ct));
     }
 }

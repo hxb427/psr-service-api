@@ -88,6 +88,40 @@ public class SpareSale : ITimestamps
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
     public List<SpareSaleLine> Lines { get; set; } = new();
+
+    /// <summary>Service charges added to the sale on its PI form. Billed on the PI and on the invoice after
+    /// it; never stock — Mark as sold reads <see cref="Lines"/> only. See <see cref="SpareSaleCharge"/>.</summary>
+    public List<SpareSaleCharge> Charges { get; set; } = new();
+}
+
+/// <summary>A service charge billed on a spare sale (fitting, testing, delivery work...), added on the PI
+/// form. Kept apart from <see cref="SpareSaleLine"/> because a sale line is a part that leaves the
+/// warehouse when the sale is marked sold, and a charge is not goods.
+///
+/// Name, rate and GST are snapshotted from the rate card when added, like a sale line's item code. Written
+/// only when the PI that added it is generated (<see cref="AddedOnDocNo"/>), billed again by the tax
+/// invoice, and removed with that PI if the PI is cleared.</summary>
+public class SpareSaleCharge
+{
+    public long Id { get; set; }
+    public long SpareSaleId { get; set; }
+    public long ServiceChargeId { get; set; }
+
+    public string Name { get; set; } = string.Empty;
+    public int Qty { get; set; } = 1;
+    /// <summary>Tax-EXCLUSIVE, as the rate card stores it and as a sale line is priced.</summary>
+    public decimal UnitRate { get; set; }
+    public decimal GstPercent { get; set; }
+    public decimal TaxableAmount { get; set; }
+    public decimal TaxAmount { get; set; }
+    public decimal LineTotal { get; set; }
+
+    /// <summary>The PI it was added on. Clearing that PI removes the charge.</summary>
+    public string AddedOnDocNo { get; set; } = string.Empty;
+    public long CreatedByUserId { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    public SpareSale Sale { get; set; } = null!;
 }
 
 /// <summary>One item on a spare sale. Code/name/HSN/GST are snapshotted at entry so a later edit to the

@@ -132,4 +132,11 @@ public record SpareSaleDetailDto(
     // Stock: null until someone marks the sale sold. Nothing else on this record moves the warehouse.
     DateTime? SoldAt = null, string? SoldByUsername = null,
     // Last courier details entered on a generate form for this sale — the next one opens on them.
-    string? CourierMode = null, decimal? CourierCharges = null);
+    string? CourierMode = null, decimal? CourierCharges = null,
+    // Service charges added on the sale's PI. Billed on the PI and the invoice; never stock.
+    List<SpareSaleChargeDto>? Charges = null);
+
+/// <summary>A service charge on a sale. Money is null for a role that does not see prices.</summary>
+public record SpareSaleChargeDto(
+    long Id, long ServiceChargeId, string Name, int Qty, decimal? UnitRate, decimal GstPercent,
+    decimal? TaxableAmount, decimal? TaxAmount, decimal? LineTotal, string AddedOnDocNo);

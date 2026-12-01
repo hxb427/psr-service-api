@@ -79,7 +79,12 @@ public record GenerateSaleDocumentRequest(
     [StringLength(10)] string? PartyStateCode,
     [StringLength(80)] string? CourierMode,
     [Range(0, 10_000_000)] decimal? CourierCharges,
-    [StringLength(500)] string? Remarks);
+    [StringLength(500)] string? Remarks,
+    // Service charges added on the PI form. PI only: they are written onto the sale with the PI, and the
+    // invoice bills the sale's charges as they stand. Priced by the server off the rate card.
+    List<SaleAddedChargeRequest>? AddedCharges = null);
+
+public record SaleAddedChargeRequest(long ServiceChargeId, int Qty);
 
 /// <summary>One item on a parts delivery challan. <paramref name="UnitRate"/> is the value declared per
 /// unit — a challan adds no tax to it — and optional: left null the server reads it off the parts

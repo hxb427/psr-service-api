@@ -23,7 +23,9 @@ public sealed record BuiltDocument(ServiceDocument Doc, List<ServiceJob> Jobs,
 public sealed record PendingAddedLine(int Index, ServiceLine Line, decimal GstPercent, string Name, string RateBasis);
 
 /// <summary>A computed-but-unsaved spare-sale document plus the sale it bills.</summary>
-public sealed record BuiltSaleDocument(ServiceDocument Doc, SpareSale Sale);
+/// <param name="AddedCharges">Charges added on this PI's form, priced but not yet on the sale — the
+/// generate call writes them, a preview drops them.</param>
+public sealed record BuiltSaleDocument(ServiceDocument Doc, SpareSale Sale, List<SpareSaleCharge> AddedCharges);
 
 /// <summary>The billing party, after the request's own fields have been layered over the party master.</summary>
 internal sealed record PartySnapshot(string Name, string? Address, string? Gstin, string? State, string? StateCode);
@@ -451,8 +453,10 @@ public class BillingService(AppDbContext db, NumberSequenceService seq, AppSetti
             throw new BillingException("Sale invoice generation is currently disabled by an administrator.");
 
         // Tracked, not AsNoTracking — GenerateSaleAsync stamps the document number back onto this row.
-        var sale = await db.SpareSales.Include(s => s.Lines).FirstOrDefaultAsync(s => s.Id == req.SaleId && !s.IsDeleted, ct)
+        var sale = await db.SpareSales.Include(s => s.Lines).Include(s => s.Charges)
+                       .FirstOrDefaultAsync(s => s.Id == req.SaleId && !s.IsDeleted, ct)
             ?? throw new BillingException("That sale was not found.");
+        var added = await PriceSaleChargesAsync(docType, req.AddedCharges, ct);
 
         if (sale.Status == SpareSaleStatus.Cancelled) throw new BillingException("This sale is cancelled.");
         if (sale.Lines.Count == 0) throw new BillingException("This sale has no items on it.");
@@ -513,8 +517,76 @@ public class BillingService(AppDbContext db, NumberSequenceService seq, AppSetti
             });
         }
 
-        ApplyTotals(doc, sale.Lines.Sum(l => l.TaxableAmount), sale.Lines.Sum(l => l.TaxAmount));
-        return new BuiltSaleDocument(doc, sale);
+        // Service charges: the ones already on the sale (added on its PI, billed again by the invoice), then
+        // the ones this form is adding. Goods columns print a dash for HSN — none is invented for them.
+        var charges = sale.Charges.OrderBy(c => c.Id).Concat(added).ToList();
+        foreach (var c in charges)
+        {
+            doc.Lines.Add(new ServiceDocumentLine
+            {
+                ServiceJobId = null,
+                PartId = null,
+                Description = c.Name,
+                Qty = c.Qty,
+                UnitRate = c.UnitRate,
+                TaxableAmount = c.TaxableAmount,
+                GstPercent = c.GstPercent,
+                TaxAmount = c.TaxAmount,
+                LineTotal = c.LineTotal,
+            });
+        }
+
+        ApplyTotals(doc,
+            sale.Lines.Sum(l => l.TaxableAmount) + charges.Sum(c => c.TaxableAmount),
+            sale.Lines.Sum(l => l.TaxAmount) + charges.Sum(c => c.TaxAmount));
+        return new BuiltSaleDocument(doc, sale, added);
+    }
+
+    /// <summary>Price the charges a sale PI form is adding, off the rate card. Either list (in-house or
+    /// field) — a counter sale is neither a bench job nor a visit. Retired charges are refused.</summary>
+    private async Task<List<SpareSaleCharge>> PriceSaleChargesAsync(DocumentType docType,
+        List<SaleAddedChargeRequest>? requested, CancellationToken ct)
+    {
+        var result = new List<SpareSaleCharge>();
+        if (requested is null || requested.Count == 0) return result;
+        if (docType != DocumentType.PI)
+            throw new BillingException("Service charges are added on the PI. The invoice bills the charges already on the sale.");
+        if (requested.Count > MaxAddedLines)
+            throw new BillingException($"At most {MaxAddedLines} charges can be added on one document.");
+
+        foreach (var r in requested)
+        {
+            if (r.Qty is < 1 or > MaxAddedQty)
+                throw new BillingException($"The quantity of an added charge must be between 1 and {MaxAddedQty}.");
+            var sc = await db.ServiceCharges.AsNoTracking().FirstOrDefaultAsync(s => s.Id == r.ServiceChargeId, ct)
+                     ?? throw new BillingException("That service charge was not found.");
+            if (!sc.IsActive)
+                throw new BillingException($"'{sc.Name}' is no longer offered — pick a current service charge.");
+
+            var taxable = Math.Round(sc.Charge * r.Qty, 2);
+            var tax = Math.Round(taxable * sc.TaxPercent / 100m, 2);
+            result.Add(new SpareSaleCharge
+            {
+                ServiceChargeId = sc.Id,
+                Name = sc.Name,
+                Qty = r.Qty,
+                UnitRate = sc.Charge,
+                GstPercent = sc.TaxPercent,
+                TaxableAmount = taxable,
+                TaxAmount = tax,
+                LineTotal = taxable + tax,
+            });
+        }
+        return result;
+    }
+
+    /// <summary>A sale's own totals: its items plus its service charges, rounded up like a document.
+    /// Courier is not on it — that is charged on the document.</summary>
+    internal static void ApplySaleTotals(SpareSale sale)
+    {
+        sale.TaxableAmount = sale.Lines.Sum(l => l.TaxableAmount) + sale.Charges.Sum(c => c.TaxableAmount);
+        sale.TaxAmount = sale.Lines.Sum(l => l.TaxAmount) + sale.Charges.Sum(c => c.TaxAmount);
+        sale.TotalAmount = BillMoney.RoundUp(sale.TaxableAmount + sale.TaxAmount);
     }
 
     /// <summary>Persist a sale document: allocate the number and stamp it onto the sale. Nothing here
@@ -522,12 +594,25 @@ public class BillingService(AppDbContext db, NumberSequenceService seq, AppSetti
     /// on the sale and the single place that draws goods out.</summary>
     public async Task<long> GenerateSaleAsync(GenerateSaleDocumentRequest req, long userId, CancellationToken ct)
     {
-        var (doc, sale) = await BuildSaleAsync(req, userId, ct);
+        var (doc, sale, added) = await BuildSaleAsync(req, userId, ct);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         doc.DocNo = await seq.NextAsync(
             doc.DocType == DocumentType.PI ? SequenceKeys.ProformaInvoice : SequenceKeys.Invoice, ct);
         db.ServiceDocuments.Add(doc);
+
+        // The charges added on this PI become the sale's, stamped with its number — that is what carries
+        // them onto the invoice, and what Clear PI removes.
+        if (added.Count > 0)
+        {
+            foreach (var c in added)
+            {
+                c.AddedOnDocNo = doc.DocNo;
+                c.CreatedByUserId = userId;
+                sale.Charges.Add(c);
+            }
+            ApplySaleTotals(sale);
+        }
 
         if (doc.DocType == DocumentType.PI)
         {

@@ -61,6 +61,33 @@ public class SpareSaleConfiguration : IEntityTypeConfiguration<SpareSale>
     }
 }
 
+public class SpareSaleChargeConfiguration : IEntityTypeConfiguration<SpareSaleCharge>
+{
+    public void Configure(EntityTypeBuilder<SpareSaleCharge> b)
+    {
+        b.ToTable("spare_sale_charges");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasColumnName("id");
+        b.Property(x => x.SpareSaleId).HasColumnName("spare_sale_id");
+        b.Property(x => x.ServiceChargeId).HasColumnName("service_charge_id");
+        b.Property(x => x.Name).HasColumnName("name").HasMaxLength(300).IsRequired();
+        b.Property(x => x.Qty).HasColumnName("qty");
+        b.Property(x => x.UnitRate).HasColumnName("unit_rate").HasPrecision(14, 2);
+        b.Property(x => x.GstPercent).HasColumnName("gst_percent").HasPrecision(5, 2);
+        b.Property(x => x.TaxableAmount).HasColumnName("taxable_amount").HasPrecision(14, 2);
+        b.Property(x => x.TaxAmount).HasColumnName("tax_amount").HasPrecision(14, 2);
+        b.Property(x => x.LineTotal).HasColumnName("line_total").HasPrecision(14, 2);
+        b.Property(x => x.AddedOnDocNo).HasColumnName("added_on_doc_no").HasMaxLength(40).IsRequired();
+        b.Property(x => x.CreatedByUserId).HasColumnName("created_by_user_id");
+        b.Property(x => x.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(x => x.Sale).WithMany(s => s.Charges).HasForeignKey(x => x.SpareSaleId)
+            .OnDelete(DeleteBehavior.Cascade);
+        b.HasOne<ServiceCharge>().WithMany().HasForeignKey(x => x.ServiceChargeId).OnDelete(DeleteBehavior.Restrict);
+        b.HasIndex(x => x.SpareSaleId);
+    }
+}
+
 public class SpareSaleLineConfiguration : IEntityTypeConfiguration<SpareSaleLine>
 {
     public void Configure(EntityTypeBuilder<SpareSaleLine> b)

@@ -2308,6 +2308,81 @@ namespace PSR.Service.Api.Migrations
                     b.ToTable("spare_sales", (string)null);
                 });
 
+            modelBuilder.Entity("PSR.Service.Api.Data.Entities.SpareSaleCharge", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("AddedOnDocNo")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)")
+                        .HasColumnName("added_on_doc_no");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("created_at");
+
+                    b.Property<long>("CreatedByUserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<decimal>("GstPercent")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("decimal(5,2)")
+                        .HasColumnName("gst_percent");
+
+                    b.Property<decimal>("LineTotal")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("decimal(14,2)")
+                        .HasColumnName("line_total");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("varchar(300)")
+                        .HasColumnName("name");
+
+                    b.Property<int>("Qty")
+                        .HasColumnType("int")
+                        .HasColumnName("qty");
+
+                    b.Property<long>("ServiceChargeId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("service_charge_id");
+
+                    b.Property<long>("SpareSaleId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("spare_sale_id");
+
+                    b.Property<decimal>("TaxAmount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("decimal(14,2)")
+                        .HasColumnName("tax_amount");
+
+                    b.Property<decimal>("TaxableAmount")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("decimal(14,2)")
+                        .HasColumnName("taxable_amount");
+
+                    b.Property<decimal>("UnitRate")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("decimal(14,2)")
+                        .HasColumnName("unit_rate");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ServiceChargeId");
+
+                    b.HasIndex("SpareSaleId");
+
+                    b.ToTable("spare_sale_charges", (string)null);
+                });
+
             modelBuilder.Entity("PSR.Service.Api.Data.Entities.SpareSaleLine", b =>
                 {
                     b.Property<long>("Id")
@@ -3398,6 +3473,23 @@ namespace PSR.Service.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("PSR.Service.Api.Data.Entities.SpareSaleCharge", b =>
+                {
+                    b.HasOne("PSR.Service.Api.Data.Entities.ServiceCharge", null)
+                        .WithMany()
+                        .HasForeignKey("ServiceChargeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("PSR.Service.Api.Data.Entities.SpareSale", "Sale")
+                        .WithMany("Charges")
+                        .HasForeignKey("SpareSaleId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Sale");
+                });
+
             modelBuilder.Entity("PSR.Service.Api.Data.Entities.SpareSaleLine", b =>
                 {
                     b.HasOne("PSR.Service.Api.Data.Entities.Part", null)
@@ -3617,6 +3709,8 @@ namespace PSR.Service.Api.Migrations
 
             modelBuilder.Entity("PSR.Service.Api.Data.Entities.SpareSale", b =>
                 {
+                    b.Navigation("Charges");
+
                     b.Navigation("Lines");
                 });
 
