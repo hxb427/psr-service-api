@@ -894,6 +894,11 @@ namespace PSR.Service.Api.Migrations
                         .HasDefaultValue(false)
                         .HasColumnName("visit_charge_applied");
 
+                    b.Property<string>("VisitChargeDescription")
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("visit_charge_description");
+
                     b.Property<string>("WarrantyStatus")
                         .HasMaxLength(10)
                         .HasColumnType("varchar(10)")

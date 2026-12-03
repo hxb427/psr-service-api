@@ -211,6 +211,52 @@ public class FieldVisitRuleTests
         totals.Payable.Should().Be(0m);
     }
 
+    // ---------------------------------------------------------------- which visit charge
+
+    /// <summary>The box off means no visit charge, whichever one the phone last had picked — a draft
+    /// remembers its pick, and taking the box off must not leave it billing anyway.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(99)]
+    public void With_the_box_off_no_visit_charge_is_billed(int? option)
+    {
+        FieldVisitRules.ParseVisitChargeOption(apply: false, option)
+            .Should().Be(((int?)null, (string?)null));
+    }
+
+    /// <summary>A build written before there were two charges sends the box and nothing else. The only
+    /// charge it could have meant is the field visit charge, and that is what it keeps billing.</summary>
+    [Fact]
+    public void The_box_on_with_no_option_is_the_field_visit_charge()
+    {
+        FieldVisitRules.ParseVisitChargeOption(apply: true, option: null)
+            .Should().Be(((int?)1, (string?)null));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Either_visit_charge_may_be_picked(int option)
+    {
+        FieldVisitRules.ParseVisitChargeOption(apply: true, option)
+            .Should().Be(((int?)option, (string?)null));
+    }
+
+    /// <summary>Refused, not mapped to the nearest slot: guessing would bill a figure nobody quoted.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    [InlineData(-1)]
+    public void An_unknown_visit_charge_option_is_refused(int option)
+    {
+        var (value, error) = FieldVisitRules.ParseVisitChargeOption(apply: true, option);
+
+        value.Should().BeNull();
+        error.Should().Contain("Use 1 or 2");
+    }
+
     // ---------------------------------------------------------------- warranty
 
     /// <summary>The one rule that makes the fourth figure worth storing. An in-warranty repair still

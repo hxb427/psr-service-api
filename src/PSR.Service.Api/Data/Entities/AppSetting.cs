@@ -56,6 +56,23 @@ public static class SettingKeys
     /// own — unlike a service charge, which carries its own rate.</summary>
     public const string FieldVisitCharge = "field_visit_charge";
 
+    /// <summary>What <see cref="FieldVisitCharge"/> is called on the phone, the receipt and the
+    /// office's record of the visit. Absent = <see cref="Settings.FieldVisitChargeOptions.DefaultName1"/>.</summary>
+    public const string FieldVisitChargeName = "field_visit_charge_name";
+
+    /// <summary>The second visit charge a technician may pick INSTEAD of the first — never as well as
+    /// it. Seeded as the additional machine charge: a service entry is one machine, so the second
+    /// machine serviced at the same site on the same trip is billed this rather than a second full
+    /// attendance fee. Same rules as the first: flat, no GST, 0 = not offered.
+    ///
+    /// Numbered rather than named after its purpose because the name is the office's to change
+    /// (<see cref="FieldVisitCharge2Name"/>); the key is what phone drafts and requests refer to.</summary>
+    public const string FieldVisitCharge2 = "field_visit_charge_2";
+
+    /// <summary>What <see cref="FieldVisitCharge2"/> is called. Absent =
+    /// <see cref="Settings.FieldVisitChargeOptions.DefaultName2"/>.</summary>
+    public const string FieldVisitCharge2Name = "field_visit_charge_2_name";
+
     /// <summary>Whether the Global Search page may edit a booked job's descriptive fields directly
     /// (the legacy app's "Edit Service Record"). Off unless an admin turns it on: it rewrites what a
     /// record says about a machine without the workflow having moved, so it is a correction tool for

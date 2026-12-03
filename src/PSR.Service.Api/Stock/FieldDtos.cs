@@ -181,7 +181,12 @@ public record CreateFieldServiceRequest(
     /// phone defaults the box to ticked, so the technician has to take it off rather than put it on —
     /// but a build that has never heard of it must not start charging for attendance on its own, with
     /// a quote on screen that says otherwise.</summary>
-    bool ApplyVisitCharge = false);
+    bool ApplyVisitCharge = false,
+    /// <summary>WHICH visit charge, when <paramref name="ApplyVisitCharge"/> is set: 1 = the field
+    /// visit charge, 2 = the alternative to it (the additional machine charge). A visit bills one or
+    /// neither, never both. Absent means 1, which is the only one a client written before there were
+    /// two could have meant. Ignored when the box is off.</summary>
+    int? VisitChargeOption = null);
 
 /// <summary>Money is nullable throughout and that is the role projection, not missing data - see
 /// <see cref="PSR.Service.Api.Auth.PricingVisibility"/>. <c>Amount</c> is tax-exclusive;
@@ -237,7 +242,11 @@ public record FieldServiceDto(
     /// non-zero amount is what says the technician charged for attendance: the office may have the
     /// figure set to nil, and a visit charged at nil is a different fact from one where the box was
     /// taken off.</summary>
-    bool VisitChargeApplied = false, decimal? VisitChargeAmount = null);
+    bool VisitChargeApplied = false, decimal? VisitChargeAmount = null,
+    /// <summary>The visit charge's name as filed. Not money, so not projected. Null on a visit with no
+    /// visit charge, and on one filed before the name was recorded — a client prints "Field visit
+    /// charge" for those, which is the only one there was.</summary>
+    string? VisitChargeDescription = null);
 
 /// <summary>Whether a ticket already has a service recorded against it. The app's OTP step is gated on
 /// this, and asking the server rather than trusting its own memory is what makes the gate survive a

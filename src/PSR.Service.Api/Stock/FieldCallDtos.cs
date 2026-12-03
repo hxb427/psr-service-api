@@ -129,7 +129,11 @@ public record FieldCallDto(
     DateTime CreatedAt,
     DateTime? UpdatedAt,
     DateTime? CompletedAt,
-    List<FieldCallAttendanceDto>? Attendances = null);
+    List<FieldCallAttendanceDto>? Attendances = null,
+    // In / Out / Unknown, decided as FieldCallWarranty describes. Null unless the caller asked for
+    // it: deciding it can mean a round trip to the factory records, and the phone's own list has no
+    // use for the answer.
+    string? Warranty = null);
 
 // ---------------------------------------------------------------- turnaround
 
@@ -199,3 +203,50 @@ public record FieldCallTatDto(
     List<FieldCallTatEngineerRow> Engineers,
     List<FieldCallCriticalRow> Critical,
     bool WindowFull);
+
+// ---------------------------------------------------------------- service dashboard
+
+/// <summary>One engineer's service calls of one warranty kind, summed for the dashboard's range.
+///
+/// Cells rather than finished figures, because the page re-adds them as the office ticks engineers in
+/// and out and picks a warranty kind — instantly, without asking again. Which is why turnaround comes
+/// as a total and a count: averages do not add, totals do. See <see cref="FieldCallDashboard"/> for
+/// what each count means.</summary>
+/// <param name="Warranty">In, Out or Unknown — see <see cref="FieldCallWarranty"/>.</param>
+/// <param name="TatCount">Closed calls in the range whose turnaround could be measured.</param>
+/// <param name="TatHours">Their turnarounds added up, in hours.</param>
+public record FieldCallDashboardCell(
+    long EngineerId,
+    string EngineerName,
+    string Warranty,
+    int Received,
+    int Attended,
+    int Completed,
+    int Pending,
+    int Critical,
+    int TatCount,
+    double TatHours,
+    double? FastestHours,
+    string? FastestCallNo,
+    double? SlowestHours,
+    string? SlowestCallNo);
+
+/// <summary>The service dashboard on the field activity page: service calls only.</summary>
+/// <param name="AsOf">The shop day "pending" and "critical" were measured at the end of — the last day
+/// of the range, or today when the range runs on past it.</param>
+/// <param name="Critical">The calls behind the critical count, longest-waiting first, each carrying its
+/// warranty so the page can narrow the list the way it narrows the counts. Capped; the counts in the
+/// cells are not.</param>
+/// <param name="WindowFull">True when the read behind the figures came back full, which makes each of
+/// them a floor rather than a total.</param>
+/// <param name="FactoryRecordUnavailable">True when some call needed the factory record to settle its
+/// warranty and passtest could not be asked. Those calls are counted as Unknown.</param>
+public record FieldCallDashboardDto(
+    DateTime? From,
+    DateTime? To,
+    DateTime AsOf,
+    int CriticalDays,
+    List<FieldCallDashboardCell> Cells,
+    List<FieldCallCriticalRow> Critical,
+    bool WindowFull,
+    bool FactoryRecordUnavailable);

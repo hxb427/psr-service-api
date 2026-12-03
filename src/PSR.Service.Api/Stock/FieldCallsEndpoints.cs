@@ -8,6 +8,7 @@ using PSR.Service.Api.Auth;
 using PSR.Service.Api.Common;
 using PSR.Service.Api.Data;
 using PSR.Service.Api.Data.Entities;
+using PSR.Service.Api.MachineTests;
 
 namespace PSR.Service.Api.Stock;
 
@@ -51,6 +52,10 @@ public static partial class FieldCallsEndpoints
         // long your own calls take is not oversight.
         group.MapGet("/tat", TatAsync);
 
+        // The service dashboard - see FieldCallsEndpoints.Dashboard.cs. Self-scoped in the handler
+        // like the two reads above.
+        group.MapGet("/dashboard", DashboardAsync);
+
         // The same policy the sibling field records use, and deliberately WITHOUT the
         // is_field_technician check they add on top of it.
         //
@@ -77,11 +82,15 @@ public static partial class FieldCallsEndpoints
     ///
     /// Scoped like the field service and sale lists: a caller without the manage roles sees only
     /// their own calls, because one engineer has no business reading another's day. A manager sees
-    /// everyone's and can narrow to one engineer.</summary>
+    /// everyone's and can narrow to one engineer.
+    ///
+    /// <paramref name="warranty"/> asks for each call's warranty as well (see
+    /// <see cref="FieldCallWarranty"/>). Off unless asked: settling it can mean a round trip to the
+    /// factory records, and the phone listing an engineer's own calls has no use for the answer.</summary>
     private static async Task<Ok<List<FieldCallDto>>> ListAsync(
-        AppDbContext db, ClaimsPrincipal user,
+        AppDbContext db, PasstestRepository passtest, ClaimsPrincipal user,
         long? engineerId, string? callType, string? callStatus,
-        DateTime? from, DateTime? to, int? limit, CancellationToken ct)
+        DateTime? from, DateTime? to, int? limit, bool? warranty, CancellationToken ct)
     {
         user.TryGetUserId(out var uid);
         var seeAll = StockRoles.CanViewFieldActivity(user);
@@ -97,8 +106,17 @@ public static partial class FieldCallsEndpoints
         // Loaded for the whole page in one read — the history card shows the days inline, so leaving
         // them out would mean a request per row the moment anybody expanded one.
         var log = await AttendanceLogAsync(db, rows.Select(r => r.Id).ToList(), ct);
+
+        Dictionary<long, string>? verdicts = null;
+        if (warranty == true)
+            (verdicts, _) = await FieldCallWarranty.ResolveAsync(
+                db, passtest,
+                rows.Select(r => new FieldCallWarrantyKey(r.Id, r.MachineSerial, r.CallReceivedDate)).ToList(),
+                ct);
+
         return TypedResults.Ok(rows
-            .Select(r => ToDto(r, names.GetValueOrDefault(r.EngineerId), log.GetValueOrDefault(r.Id)))
+            .Select(r => ToDto(r, names.GetValueOrDefault(r.EngineerId), log.GetValueOrDefault(r.Id),
+                verdicts?.GetValueOrDefault(r.Id, CallWarranty.Unknown)))
             .ToList());
     }
 
@@ -512,11 +530,12 @@ public static partial class FieldCallsEndpoints
     /// about how long calls take, and loading a day log per critical row to leave it undrawn would be
     /// a query per row for nothing.</summary>
     private static FieldCallDto ToDto(
-        FieldCall c, string? engineerName, List<FieldCallAttendanceDto>? attendances = null) =>
+        FieldCall c, string? engineerName, List<FieldCallAttendanceDto>? attendances = null,
+        string? warranty = null) =>
         new(c.Id, c.CallNo, c.CallType.ToString(), c.EngineerId, engineerName,
             c.CallReceivedDate, c.Locality.ToString(), c.CustomerName, c.CustomerId, c.CustomerAddress,
             c.CallReferenceNo, c.ContactPhone, c.ReportedComplaint,
             c.MachineModel, c.MachineSerial, c.SoftwareVersion,
             c.AttendedDate, c.CallStatus.ToString(), c.Remarks, c.CreatedAt, c.UpdatedAt,
-            c.CompletedAt, attendances);
+            c.CompletedAt, attendances, warranty);
 }

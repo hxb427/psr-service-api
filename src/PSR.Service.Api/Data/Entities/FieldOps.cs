@@ -96,6 +96,12 @@ public class FieldService
     /// <see cref="TaxableAmount"/> and adds nothing to <see cref="TaxAmount"/>.</summary>
     public decimal VisitChargeAmount { get; set; }
 
+    /// <summary>Which visit charge it was, by the name it had when this visit was filed — the field
+    /// visit charge, or the additional machine charge billed instead of it for a second machine at
+    /// the same site. A name rather than the slot number, because the receipt prints the name and the
+    /// office may rename either slot next month. Null when no visit charge was applied.</summary>
+    public string? VisitChargeDescription { get; set; }
+
     public FieldPaymentMethod? PaymentMethod { get; set; }
     public FieldWarrantyStatus? WarrantyStatus { get; set; }
 

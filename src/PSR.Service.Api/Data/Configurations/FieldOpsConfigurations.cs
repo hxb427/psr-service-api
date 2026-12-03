@@ -158,6 +158,7 @@ public class FieldServiceConfiguration : IEntityTypeConfiguration<FieldService>
         // them had one — which is exactly what the default says about them.
         b.Property(x => x.VisitChargeApplied).HasColumnName("visit_charge_applied").HasDefaultValue(false);
         b.Property(x => x.VisitChargeAmount).HasColumnName("visit_charge_amount").HasPrecision(12, 2);
+        b.Property(x => x.VisitChargeDescription).HasColumnName("visit_charge_description").HasMaxLength(100);
         b.Property(x => x.PaymentMethod).HasColumnName("payment_method").HasConversion<string>().HasMaxLength(20);
         b.Property(x => x.WarrantyStatus).HasColumnName("warranty_status").HasConversion<string>().HasMaxLength(10);
 

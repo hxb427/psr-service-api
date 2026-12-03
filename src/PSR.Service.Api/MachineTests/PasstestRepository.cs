@@ -68,6 +68,112 @@ public class PasstestRepository(
         return rows is null ? [] : rows.Select(r => Map(r, dealers)).ToList();
     }
 
+    /// <summary>How many serials one batch query names. Each one appears once per serial column, so
+    /// this bounds the statement at a few thousand placeholders rather than letting a long register
+    /// build one MySQL has to parse for longer than it takes to scan the table.</summary>
+    private const int BatchSize = 150;
+
+    /// <summary>The newest record for each of many serials: what <see cref="FindBySerialAsync"/>
+    /// answers for one, for a whole list at once.
+    ///
+    /// For the call register, which needs a warranty verdict for every call nobody has visited yet. One
+    /// lookup per call would be a full scan of an unindexed table per row, so the serials go in batches,
+    /// and each batch is one scan. The answers land in the same cache entries the one-serial lookup
+    /// uses, holding the same rows, so either path warms the other.
+    ///
+    /// <see cref="SerialBatch.Found"/> holds every serial that was answered, with null for "no factory
+    /// record". A serial missing from it was not answered at all, which is what
+    /// <see cref="SerialBatch.SourceDown"/> is there to say.</summary>
+    public async Task<SerialBatch> FindLatestBySerialsAsync(
+        IEnumerable<string> serials, DealerWarrantyMatcher dealers, CancellationToken ct)
+    {
+        var found = new Dictionary<string, MachineTestDto?>(StringComparer.OrdinalIgnoreCase);
+        var wanted = serials.Select(s => s.Trim()).Where(s => s.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (wanted.Count == 0) return new SerialBatch(found, false);
+        if (!Configured) return new SerialBatch(found, true);
+
+        var misses = new List<string>();
+        foreach (var sn in wanted)
+        {
+            if (cache.TryGetValue($"passtest:sn:1:{sn.ToLowerInvariant()}", out List<Dictionary<string, string>>? hit)
+                && hit is not null)
+                found[sn] = hit.Count == 0 ? null : Map(hit[0], dealers);
+            else misses.Add(sn);
+        }
+
+        var down = false;
+        foreach (var batch in misses.Chunk(BatchSize))
+        {
+            var rows = await FetchLatestRowsAsync(batch, ct);
+            if (rows is null) { down = true; continue; }
+            foreach (var sn in batch)
+            {
+                var row = rows.GetValueOrDefault(sn);
+                cache.Set($"passtest:sn:1:{sn.ToLowerInvariant()}",
+                    row is null ? new List<Dictionary<string, string>>() : [row],
+                    TimeSpan.FromMinutes(_opt.SerialCacheMinutes));
+                found[sn] = row is null ? null : Map(row, dealers);
+            }
+        }
+        return new SerialBatch(found, down);
+    }
+
+    /// <summary>The newest row for each serial in <paramref name="batch"/>, keyed by that serial.
+    /// Matched across the same columns, and ordered by the same text column, as
+    /// <see cref="FetchRowsAsync"/>, so a serial reads the same here as it does when looked up alone.
+    /// Null when the query failed.</summary>
+    private async Task<Dictionary<string, Dictionary<string, string>>?> FetchLatestRowsAsync(
+        IReadOnlyList<string> batch, CancellationToken ct)
+    {
+        try
+        {
+            await using var conn = await OpenAsync(ct);
+            await using var cmd = conn.CreateCommand();
+            // A batch is one scan for many serials, so it is allowed longer than one lookup: three
+            // times the per-serial budget, which is still short of anyone giving up on the page.
+            cmd.CommandTimeout = _opt.CommandTimeoutSeconds * 3;
+            var names = new List<string>();
+            for (var i = 0; i < batch.Count; i++)
+            {
+                names.Add($"@s{i}");
+                cmd.Parameters.AddWithValue($"@s{i}", batch[i]);
+            }
+            var list = string.Join(",", names);
+            var where = string.Join(" OR ", SerialColumns.Select(c => $"TRIM(`{c}`) IN ({list})"));
+            cmd.CommandText = $"SELECT * FROM passtestdata WHERE {where} ORDER BY InvDate DESC";
+
+            var wanted = new HashSet<string>(batch, StringComparer.OrdinalIgnoreCase);
+            var latest = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var cell in ReadCells(reader)) row[cell.Key] = cell.Value;
+
+                // One row can carry several of the serials asked for (a machine and a board fitted to
+                // it), so it is offered to each. The first row a serial sees is its newest, because
+                // the statement is ordered; later ones are older tests of the same unit.
+                foreach (var column in SerialColumns)
+                {
+                    if (!row.TryGetValue(column, out var v)) continue;
+                    var sn = v.Trim();
+                    if (sn.Length == 0 || !wanted.Contains(sn) || latest.ContainsKey(sn)) continue;
+                    latest[sn] = new Dictionary<string, string>(row, StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["__matchedField"] = column,
+                    };
+                }
+            }
+            return latest;
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Passtest batch serial query failed for {Count} serials", batch.Count);
+            return null;
+        }
+    }
+
     public async Task<List<string>> CustomersAsync(CancellationToken ct)
     {
         if (!Configured) return [];

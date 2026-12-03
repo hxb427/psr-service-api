@@ -59,6 +59,11 @@ public record MachineComponentDto(string Field, string Label, string Serial);
 /// database's.</summary>
 public record MachineTestMatchesDto(List<MachineTestDto> Matches, bool Truncated);
 
+/// <summary>The newest factory record for each of several serials. <paramref name="Found"/> holds a
+/// null for a serial the factory has no record of; a serial absent from it was never answered, and
+/// <paramref name="SourceDown"/> says why — passtest is not configured, or a query against it failed.</summary>
+public record SerialBatch(Dictionary<string, MachineTestDto?> Found, bool SourceDown);
+
 public record MachineCustomersDto(List<string> Customers);
 
 /// <summary>One row of the legacy <c>dealer_warranty</c> master (the curated dealer list the old app

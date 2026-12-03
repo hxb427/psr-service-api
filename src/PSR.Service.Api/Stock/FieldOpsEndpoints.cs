@@ -118,6 +118,9 @@ public static class FieldOpsEndpoints
         if (payErr is not null) return TypedResults.BadRequest(payErr);
         var (warranty, warrErr) = FieldVisitRules.ParseWarrantyStatus(req.WarrantyStatus);
         if (warrErr is not null) return TypedResults.BadRequest(warrErr);
+        var (visitOption, visitErr) =
+            FieldVisitRules.ParseVisitChargeOption(req.ApplyVisitCharge, req.VisitChargeOption);
+        if (visitErr is not null) return TypedResults.BadRequest(visitErr);
         if (FieldVisitRules.ValidateFix(req.Latitude, req.Longitude) is { } fixErr)
             return TypedResults.BadRequest(fixErr);
         if (await ValidatePlaceAsync(db, req.StateId, req.DistrictId, ct) is { } placeErr)
@@ -127,8 +130,11 @@ public static class FieldOpsEndpoints
         if (chargeErr is not null) return TypedResults.BadRequest(chargeErr);
         // The office's figure, never the request's, and snapshotted onto the visit below so a raise
         // next month does not rewrite what this customer was told. Looked up only when the box was
-        // ticked: a visit with no attendance fee has no figure to snapshot.
-        var visitCharge = req.ApplyVisitCharge ? await settings.FieldVisitChargeAsync(ct) : 0m;
+        // ticked: a visit with no attendance fee has no figure to snapshot. The name is snapshotted with
+        // it, because the receipt prints the name and the office may rename either charge next month.
+        var visitCharge = visitOption is { } option
+            ? await settings.FieldVisitChargeOptionAsync(option, ct)
+            : null;
         var (call, callErr) = await ResolveFieldCallAsync(db, req.FieldCallId, uid, ct);
         if (callErr is not null) return TypedResults.BadRequest(callErr);
         // Incomplete when unsaid, matching the register's own default: a visit that says nothing
@@ -153,8 +159,9 @@ public static class FieldOpsEndpoints
                 Complaint = req.Complaint?.Trim(), Cause = req.Cause?.Trim(),
                 WorkDone = req.WorkDone?.Trim(), Remarks = req.Remarks?.Trim(),
                 RateType = rateType,
-                VisitChargeApplied = req.ApplyVisitCharge,
-                VisitChargeAmount = visitCharge,
+                VisitChargeApplied = visitCharge is not null,
+                VisitChargeAmount = visitCharge?.Amount ?? 0m,
+                VisitChargeDescription = visitCharge?.Name,
                 PaymentMethod = payment,
                 WarrantyStatus = warranty,
                 LocationLabel = Trimmed(req.LocationLabel),
@@ -214,7 +221,7 @@ public static class FieldOpsEndpoints
                     // a figure queried by the office is queried as "which parts did you charge for".
                     + $" parts {lines.Count(l => l.Billable)}/{lines.Count} billed"
                     + (charges.Count == 0 ? string.Empty : $" charges {string.Join("+", charges.Select(c => c.Name))}")
-                    + (fs.VisitChargeApplied ? $" visit charge {fs.VisitChargeAmount:0.##}" : string.Empty)
+                    + (fs.VisitChargeApplied ? $" {fs.VisitChargeDescription} {fs.VisitChargeAmount:0.##}" : string.Empty)
                     + (call is null ? string.Empty : $" call {call.CallNo} {call.CallStatus}"),
                 ip: http.GetIp());
             await db.SaveChangesAsync(ct);
@@ -650,7 +657,8 @@ public static class FieldOpsEndpoints
             f.StateId, stateName, f.DistrictId, districtName,
             f.FieldCallId, call?.CallNo, call?.CallStatus.ToString(),
             charges,
-            f.VisitChargeApplied, pricing ? f.VisitChargeAmount : null);
+            f.VisitChargeApplied, pricing ? f.VisitChargeAmount : null,
+            f.VisitChargeApplied ? f.VisitChargeDescription : null);
     }
 
     /// <summary>The visit's charges in the single-charge shape older clients read.

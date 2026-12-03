@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using PSR.Service.Api.Audit;
 using PSR.Service.Api.Data;
+using PSR.Service.Api.MachineTests;
 using PSR.Service.Api.Services;
 using PSR.Service.Api.Stock;
 using Xunit;
@@ -36,6 +37,8 @@ public class FieldCallEndpointRoutingTests
             opts.UseMySql("Server=localhost;Database=none", new MySqlServerVersion(new Version(8, 0, 36))));
         builder.Services.AddScoped<IAuditService, AuditService>();
         builder.Services.AddScoped<NumberSequenceService>();
+        // The register and the dashboard settle a call's warranty from the factory records.
+        builder.Services.AddScoped<PasstestRepository>();
 
         var app = builder.Build();
 
@@ -59,6 +62,7 @@ public class FieldCallEndpointRoutingTests
     [InlineData("/field-calls/{id:long}")]
     [InlineData("/field-calls/{id:long}/attended")]
     [InlineData("/field-calls/tat")]
+    [InlineData("/field-calls/dashboard")]
     [InlineData("/customers/addresses")]
     public void Route_is_registered(string route)
     {

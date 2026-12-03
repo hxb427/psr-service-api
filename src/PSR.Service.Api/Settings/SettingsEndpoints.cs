@@ -22,7 +22,14 @@ public record AppSettingsDto(
     /// <summary>What a field visit is charged for attendance, or null where the caller is not shown
     /// money at all — the one figure on this payload, so it follows the same rule every rate in the
     /// system does (<see cref="PricingVisibility"/>) rather than being the back door around it.</summary>
-    decimal? FieldVisitCharge = null);
+    decimal? FieldVisitCharge = null,
+    /// <summary>What the first visit charge is called. Always sent, whoever is asking: a name is not
+    /// money, and an older phone that reads only <see cref="FieldVisitCharge"/> simply ignores it.</summary>
+    string? FieldVisitChargeName = null,
+    /// <summary>The second visit charge, offered as an alternative to the first, projected exactly as
+    /// the first is. 0 = not offered.</summary>
+    decimal? FieldVisitCharge2 = null,
+    string? FieldVisitCharge2Name = null);
 
 /// <summary>Null fields are left untouched, which is what lets an older client that does not know about
 /// the sale switch save the settings it does know without silently turning the other one off.</summary>
@@ -32,7 +39,45 @@ public record UpdateAppSettingsRequest(
     bool? ServiceRecordEditEnabled = null,
     bool? DocumentLineEditEnabled = null,
     string? MinFieldPortalVersion = null,
-    decimal? FieldVisitCharge = null);
+    decimal? FieldVisitCharge = null,
+    string? FieldVisitChargeName = null,
+    decimal? FieldVisitCharge2 = null,
+    string? FieldVisitCharge2Name = null);
+
+/// <summary>One visit charge the phone may offer. <paramref name="Option"/> is the slot (1 or 2) — what a
+/// request and a phone draft refer to — and never changes; the name and the amount are the office's to
+/// change, which is why a visit snapshots both rather than remembering the slot.</summary>
+public record FieldVisitChargeOption(int Option, string Name, decimal Amount);
+
+/// <summary>The two visit charges' fixed facts. A visit bills at most one of them.</summary>
+public static class FieldVisitChargeOptions
+{
+    public const string DefaultName1 = "Field visit charge";
+    public const string DefaultName2 = "Additional machine charge";
+
+    /// <summary>Printed in the label column of an 80-character-wide receipt row and read off a phone
+    /// screen; anything longer is a sentence, not a name.</summary>
+    public const int MaxNameLength = 60;
+
+    /// <summary>Capped, not just floored. The first charge is added to every service entry by default,
+    /// so a slipped decimal point does not show up as one odd bill — it shows up as a week of them.</summary>
+    public const decimal MaxAmount = 100_000m;
+
+    /// <summary>A trimmed name, or why it cannot be one. Null in = null out: the client did not send
+    /// it, and the stored name stays.</summary>
+    public static (string? name, string? error) NormalizeName(string? raw)
+    {
+        if (raw is null) return (null, null);
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+            return (null, "Each visit charge needs a name — it is what the technician picks and what the receipt prints.");
+        if (trimmed.Length > MaxNameLength)
+            return (null, $"A visit charge name can be at most {MaxNameLength} characters.");
+        return (trimmed, null);
+    }
+
+    public static bool AmountInRange(decimal amount) => amount >= 0m && amount <= MaxAmount;
+}
 
 /// <summary>What a client — possibly one too old to log in — may learn anonymously: the version
 /// floor that applies to it. Served on /app-version, which the version gate exempts.</summary>
@@ -103,6 +148,37 @@ public class AppSettingsService(AppDbContext db)
     public Task<decimal> FieldVisitChargeAsync(CancellationToken ct)
         => GetDecimalAsync(SettingKeys.FieldVisitCharge, 0m, ct);
 
+    /// <summary>The second visit charge — the alternative to the first. 0 by default, so the phone does
+    /// not offer it until the office has put a figure on it.</summary>
+    public Task<decimal> FieldVisitCharge2Async(CancellationToken ct)
+        => GetDecimalAsync(SettingKeys.FieldVisitCharge2, 0m, ct);
+
+    /// <summary>A stored name, or the default where there is none. A blank row reads as the default
+    /// too: the update endpoint refuses to write one, but a name printed as nothing on a receipt is
+    /// worse than one somebody did not choose.</summary>
+    private async Task<string> NameAsync(string key, string fallback, CancellationToken ct)
+    {
+        var v = await GetStringAsync(key, fallback, ct);
+        return string.IsNullOrWhiteSpace(v) ? fallback : v.Trim();
+    }
+
+    public Task<string> FieldVisitChargeNameAsync(CancellationToken ct)
+        => NameAsync(SettingKeys.FieldVisitChargeName, FieldVisitChargeOptions.DefaultName1, ct);
+
+    public Task<string> FieldVisitCharge2NameAsync(CancellationToken ct)
+        => NameAsync(SettingKeys.FieldVisitCharge2Name, FieldVisitChargeOptions.DefaultName2, ct);
+
+    /// <summary>The visit charge a visit asked for, as it stands right now — or null for a slot that
+    /// does not exist. Not filtered on a zero amount: a visit charged at a figure the office has since
+    /// set to nil is recorded as charged at nil, exactly as the single charge always was.</summary>
+    public async Task<FieldVisitChargeOption?> FieldVisitChargeOptionAsync(int option, CancellationToken ct)
+        => option switch
+        {
+            1 => new FieldVisitChargeOption(1, await FieldVisitChargeNameAsync(ct), await FieldVisitChargeAsync(ct)),
+            2 => new FieldVisitChargeOption(2, await FieldVisitCharge2NameAsync(ct), await FieldVisitCharge2Async(ct)),
+            _ => null,
+        };
+
     /// <summary>Defaults OFF. Rewriting what a booked record says about a machine is a correction
     /// tool, so an estate that has never heard of it must not silently have it switched on.</summary>
     public Task<bool> ServiceRecordEditEnabledAsync(CancellationToken ct)
@@ -141,9 +217,18 @@ public static class SettingsEndpoints
         return TypedResults.Ok(new AppVersionDto(floor));
     }
 
+    // The field portal reads the visit charges to quote the visit, so a technician must see them —
+    // which PricingScope.Quoting already allows. The roles that see no money anywhere (store_manager,
+    // accounts, inward) do not get a rate handed to them by way of the settings payload.
     private static async Task<Ok<AppSettingsDto>> GetAsync(
         AppSettingsService settings, ClaimsPrincipal user, CancellationToken ct)
-        => TypedResults.Ok(new AppSettingsDto(
+        => TypedResults.Ok(await ReadAsync(settings, PricingVisibility.SellingRates(user), ct));
+
+    /// <summary>The payload as stored. Both the read and the save answer with this, so a figure the
+    /// server reformatted or refused shows up on the client as what is actually held.</summary>
+    private static async Task<AppSettingsDto> ReadAsync(
+        AppSettingsService settings, bool showMoney, CancellationToken ct)
+        => new(
             await settings.InvoiceGenerationEnabledAsync(ct),
             await settings.SaleInvoiceGenerationEnabledAsync(ct),
             await settings.MinClientVersionAsync(ct),
@@ -151,10 +236,10 @@ public static class SettingsEndpoints
             await settings.ServiceRecordEditEnabledAsync(ct),
             await settings.DocumentLineEditEnabledAsync(ct),
             await settings.MinFieldPortalVersionAsync(ct),
-            // The field portal reads this to quote the visit, so a technician must see it — which
-            // PricingScope.Quoting already allows. The roles that see no money anywhere (store_manager,
-            // accounts, inward) do not get a rate handed to them by way of the settings payload.
-            PricingVisibility.SellingRates(user) ? await settings.FieldVisitChargeAsync(ct) : null));
+            FieldVisitCharge: showMoney ? await settings.FieldVisitChargeAsync(ct) : null,
+            FieldVisitChargeName: await settings.FieldVisitChargeNameAsync(ct),
+            FieldVisitCharge2: showMoney ? await settings.FieldVisitCharge2Async(ct) : null,
+            FieldVisitCharge2Name: await settings.FieldVisitCharge2NameAsync(ct));
 
     private static async Task<Results<Ok<AppSettingsDto>, BadRequest<string>>> UpdateAsync(
         [FromBody] UpdateAppSettingsRequest req, ClaimsPrincipal user,
@@ -188,10 +273,25 @@ public static class SettingsEndpoints
         if (req.DefaultWarrantyMonths is { } dwm && (dwm < 0 || dwm > 600))
             return TypedResults.BadRequest("Default warranty months must be between 0 and 600 (0 = no fallback).");
 
-        // Capped, not just floored. A visit charge is added to every service entry by default, so a
-        // slipped decimal point does not show up as one odd bill — it shows up as a week of them.
-        if (req.FieldVisitCharge is { } fvc && (fvc < 0m || fvc > 100_000m))
+        // Capped, not just floored — see FieldVisitChargeOptions.MaxAmount.
+        if (req.FieldVisitCharge is { } fvc && !FieldVisitChargeOptions.AmountInRange(fvc))
             return TypedResults.BadRequest("The field visit charge must be between 0 and 1,00,000 (0 = no charge).");
+        if (req.FieldVisitCharge2 is { } fvc2 && !FieldVisitChargeOptions.AmountInRange(fvc2))
+            return TypedResults.BadRequest("The second visit charge must be between 0 and 1,00,000 (0 = not offered).");
+        var (visitName1, visitName1Error) = FieldVisitChargeOptions.NormalizeName(req.FieldVisitChargeName);
+        if (visitName1Error is not null) return TypedResults.BadRequest(visitName1Error);
+        var (visitName2, visitName2Error) = FieldVisitChargeOptions.NormalizeName(req.FieldVisitCharge2Name);
+        if (visitName2Error is not null) return TypedResults.BadRequest(visitName2Error);
+        // Against what the pair will be AFTER this save, not just what was sent: renaming one to what
+        // the other is already called is the same clash as sending both. The technician picks between
+        // them by name, and the receipt prints the name — two alike would bill one and say the other.
+        if (visitName1 is not null || visitName2 is not null)
+        {
+            var after1 = visitName1 ?? await settings.FieldVisitChargeNameAsync(ct);
+            var after2 = visitName2 ?? await settings.FieldVisitCharge2NameAsync(ct);
+            if (string.Equals(after1, after2, StringComparison.OrdinalIgnoreCase))
+                return TypedResults.BadRequest("The two visit charges need different names — the technician picks between them by name.");
+        }
 
         // Managers may work the invoice switches, not the two settings that reach past billing: the
         // version floor can lock every client out of the API, and the warranty default silently
@@ -226,6 +326,15 @@ public static class SettingsEndpoints
         if (req.FieldVisitCharge is { } visitCharge)
             await settings.SetStringAsync(SettingKeys.FieldVisitCharge,
                 visitCharge.ToString("0.##", CultureInfo.InvariantCulture), ct);
+        // The second charge and both names sit at the same tier as the first: prices the shop quotes,
+        // and what they are called on the receipt.
+        if (req.FieldVisitCharge2 is { } visitCharge2)
+            await settings.SetStringAsync(SettingKeys.FieldVisitCharge2,
+                visitCharge2.ToString("0.##", CultureInfo.InvariantCulture), ct);
+        if (visitName1 is not null)
+            await settings.SetStringAsync(SettingKeys.FieldVisitChargeName, visitName1, ct);
+        if (visitName2 is not null)
+            await settings.SetStringAsync(SettingKeys.FieldVisitCharge2Name, visitName2, ct);
         if (req.DefaultWarrantyMonths is { } months && isAdmin)
             await settings.SetStringAsync(SettingKeys.DefaultWarrantyMonths, months.ToString(), ct);
         if (req.ServiceRecordEditEnabled is { } editFlag && isAdmin)
@@ -249,21 +358,14 @@ public static class SettingsEndpoints
                    + (fieldMinToStore is not null ? $", {SettingKeys.MinFieldPortalVersion}={fieldMinToStore}" : "")
                    + (req.DefaultWarrantyMonths is { } d ? $", {SettingKeys.DefaultWarrantyMonths}={d}" : "")
                    + (req.ServiceRecordEditEnabled is { } e ? $", {SettingKeys.ServiceRecordEditEnabled}={e}" : "")
-                   + (req.FieldVisitCharge is { } v ? $", {SettingKeys.FieldVisitCharge}={v:0.##}" : ""),
+                   + (req.FieldVisitCharge is { } v ? $", {SettingKeys.FieldVisitCharge}={v:0.##}" : "")
+                   + (visitName1 is not null ? $", {SettingKeys.FieldVisitChargeName}={visitName1}" : "")
+                   + (req.FieldVisitCharge2 is { } v2 ? $", {SettingKeys.FieldVisitCharge2}={v2:0.##}" : "")
+                   + (visitName2 is not null ? $", {SettingKeys.FieldVisitCharge2Name}={visitName2}" : ""),
             ip: http.GetIp());
         await db.SaveChangesAsync(ct);
 
-        return TypedResults.Ok(new AppSettingsDto(
-            req.InvoiceGenerationEnabled,
-            await settings.SaleInvoiceGenerationEnabledAsync(ct),
-            await settings.MinClientVersionAsync(ct),
-            await settings.DefaultWarrantyMonthsAsync(ct),
-            await settings.ServiceRecordEditEnabledAsync(ct),
-            await settings.DocumentLineEditEnabledAsync(ct),
-            await settings.MinFieldPortalVersionAsync(ct),
-            // Not projected here: only Admin and Manager reach this endpoint at all, and both see
-            // money. Reading it back rather than echoing the request is what shows a rejected or
-            // reformatted figure as what was actually stored.
-            await settings.FieldVisitChargeAsync(ct)));
+        // Money not projected here: only Admin and Manager reach this endpoint at all, and both see it.
+        return TypedResults.Ok(await ReadAsync(settings, showMoney: true, ct));
     }
 }

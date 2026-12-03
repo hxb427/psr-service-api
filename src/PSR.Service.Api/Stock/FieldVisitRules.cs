@@ -113,6 +113,23 @@ internal static class FieldVisitRules
             : (null, $"Unknown warranty status '{raw}'. Use In, Out or Unknown.");
     }
 
+    /// <summary>Which visit charge the request bills — 1, 2, or null for none.
+    ///
+    /// The box decides whether; the option only says which. So an option sent with the box off is
+    /// ignored rather than refused (a phone that remembers the last pick sends it either way), and the
+    /// box on with no option is the field visit charge, because that is all an older build could mean.
+    /// An option that is neither slot is refused: guessing would bill a figure nobody quoted.</summary>
+    public static (int? option, string? error) ParseVisitChargeOption(bool apply, int? option)
+    {
+        if (!apply) return (null, null);
+        return option switch
+        {
+            null or 1 => (1, null),
+            2 => (2, null),
+            _ => (null, $"Unknown visit charge option {option}. Use 1 or 2."),
+        };
+    }
+
     /// <summary>Why a GPS fix cannot be accepted, or null when it can.
     ///
     /// Half a fix is refused. A latitude with no longitude is not a weaker claim about where the
