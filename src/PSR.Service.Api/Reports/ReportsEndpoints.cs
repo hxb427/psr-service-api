@@ -335,14 +335,17 @@ public static partial class ReportsEndpoints
             var slice = q.OrderByDescending(x => x.s.Id).Take(10_000);
             var all = await slice.ToListAsync(ct);
             var stamps = await StatusDatesAsync(db, slice.Select(x => x.s.Id), ct);
+            // Same slice, same join, for the parts on each job — the legacy export's COMPONENTS column.
+            var parts = await ComponentsAsync(db, slice.Select(x => x.s.Id), ct);
             var mapped = all.Select(x => Map(x.s, x.Party, x.TechName, stamps)).ToList();
             return TypedResults.File(XlsxBuilder.Build("Service records",
                 new[] { "Service no", "Challan", "Inward DC", "Customer", "Type", "Serial", "PS code", "Model", "Description",
-                        "Problem", "Status", "Warranty", "Payment", "Priority", "Total loss", "PI no", "PI date", "Invoice no",
+                        "Problem", "Components", "Status", "Warranty", "Payment", "Priority", "Total loss", "PI no", "PI date", "Invoice no",
                         "Invoice date", "Outward DC", "Outward ref", "DC date", "Technician", "Received",
                         "Service completed", "Dispatched", "Stocked", "Replaced", "Written off", "Remarks" },
                 mapped.Select(x => (IReadOnlyList<object?>)new object?[] { x.ServiceNo, x.ChallanNo, x.InwardDcNo, x.CustomerName,
-                    x.CustomerType, x.SerialNo, x.PsCode, x.ModelName, x.Description, x.ReportedProblem, x.ServiceStatus,
+                    x.CustomerType, x.SerialNo, x.PsCode, x.ModelName, x.Description, x.ReportedProblem,
+                    parts.GetValueOrDefault(x.Id), x.ServiceStatus,
                     x.WarrantyStatus, x.PaymentStatus, x.Priority, x.IsTotalLoss, x.PiNo, x.PiDate, x.InvNo, x.InvDate,
                     x.OutwardDcNo, x.OutwardReferenceNo, x.DcDate, x.TechnicianName, x.DateReceived,
                     x.CompletedAt, x.DispatchedAt, x.StockedAt, x.ReplacedAt, x.WrittenOffAt, x.TechnicianRemarks }),
@@ -440,6 +443,44 @@ public static partial class ReportsEndpoints
             if (!firstAt.TryGetValue((e.ServiceId, e.ToStatus), out var seen) || e.ChangedAt < seen)
                 firstAt[(e.ServiceId, e.ToStatus)] = e.ChangedAt;
         return firstAt;
+    }
+
+    /// <summary>Every part line — component fitted or replacement unit — on the jobs
+    /// <paramref name="serviceIds"/> selects, in one query. Service charges are not parts and stay out.
+    ///
+    /// Reaches the jobs by joining to the register's own query, for the same two reasons
+    /// <see cref="StatusDateQuery"/> does: no <c>ids.Contains()</c>, and MySQL accepts the export's
+    /// 10,000-row LIMIT on the right-hand side of a join where it refuses it under IN. Exposed so a test
+    /// can make the provider translate it.</summary>
+    internal static IQueryable<ComponentLineRow> ComponentLineQuery(AppDbContext db, IQueryable<long> serviceIds) =>
+        from l in db.ServiceLines.AsNoTracking()
+        where l.LineType == ServiceLineType.Component || l.LineType == ServiceLineType.Replacement
+        join id in serviceIds on l.ServiceId equals id
+        join p in db.Parts on l.PartId equals p.Id into pg
+        from p in pg.DefaultIfEmpty()
+        select new ComponentLineRow(l.ServiceId, l.Id, l.LineType,
+            p != null ? p.ItemCode : null, p != null ? p.Name : null, l.Description, l.Qty, l.ReplacementSerialNo);
+
+    /// <summary>One cell of text per job, the lines in the order they were added and separated by
+    /// "; ". No prices: the register is open to roles that are not shown pricing.</summary>
+    private static async Task<Dictionary<long, string>> ComponentsAsync(
+        AppDbContext db, IQueryable<long> serviceIds, CancellationToken ct)
+    {
+        var lines = await ComponentLineQuery(db, serviceIds).ToListAsync(ct);
+        return lines.GroupBy(l => l.ServiceId).ToDictionary(g => g.Key,
+            g => string.Join("; ", g.OrderBy(l => l.LineId).Select(DescribeComponent)));
+    }
+
+    /// <summary>"PS1234 Display board x1", with the unit's serial when the line names one, and marked
+    /// when it is a replacement rather than a part fitted.</summary>
+    internal static string DescribeComponent(ComponentLineRow l)
+    {
+        var name = string.Join(" ", new[] { l.ItemCode, l.PartName ?? l.Description }
+            .Where(s => !string.IsNullOrWhiteSpace(s)));
+        if (name.Length == 0) name = "(unnamed part)";
+        var text = $"{name} x{l.Qty}";
+        if (!string.IsNullOrWhiteSpace(l.SerialNo)) text += $" (SN: {l.SerialNo.Trim()})";
+        return l.LineType == ServiceLineType.Replacement ? $"Replacement: {text}" : text;
     }
 
     // ---------------------------------------------------------------- daily summary

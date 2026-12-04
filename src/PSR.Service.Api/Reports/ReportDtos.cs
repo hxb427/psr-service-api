@@ -1,3 +1,5 @@
+using PSR.Service.Api.Data.Entities;
+
 namespace PSR.Service.Api.Reports;
 
 // ----- technician performance -----
@@ -45,6 +47,12 @@ public record ServiceRegisterRow(
 /// <summary>One status event read back for the register: the job, the status it moved INTO, and when.
 /// Internal plumbing for <see cref="ServiceRegisterRow"/>'s dates, never serialized.</summary>
 internal record StatusDateRow(long ServiceId, string ToStatus, DateTime ChangedAt);
+
+/// <summary>One part line read back for the register export's Components column — a component fitted
+/// or a replacement unit. Internal plumbing, never serialized.</summary>
+internal record ComponentLineRow(
+    long ServiceId, long LineId, ServiceLineType LineType, string? ItemCode, string? PartName,
+    string? Description, int Qty, string? SerialNo);
 
 // ----- serial ledger (where each deployed serial-tracked unit is) -----
 public record SerialReportRow(
